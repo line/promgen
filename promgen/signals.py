@@ -188,6 +188,9 @@ def store_old_instance(instance, **kwargs):
         instance._old_instance = old
 
 
+pre_save.connect(store_old_instance, sender=models.Project)
+
+
 @receiver(post_save, sender=models.Rule)
 @skip_raw
 def save_rule(sender, instance, **kwargs):
@@ -250,6 +253,12 @@ def delete_exporter(sender, instance, **kwargs):
 @receiver(post_save, sender=models.Project)
 @skip_raw
 def save_project(instance, **kwargs):
+    if hasattr(instance, "_old_instance") and instance._old_instance.shard != instance.shard:
+        if instance.rule_set.exists():
+            trigger_write_rules.send(instance)
+        if instance.url_set.exists():
+            trigger_write_urls.send(instance)
+
     if (
         hasattr(instance, "farm")
         and instance.farm.host_set.exists()
