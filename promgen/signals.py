@@ -181,6 +181,13 @@ post_delete.connect(delete_log, sender=models.Group)
 post_delete.connect(delete_log, sender=models.CustomLabelInstance)
 
 
+@skip_raw
+def store_old_instance(instance, **kwargs):
+    if instance.pk:
+        old = instance.__class__.objects.get(pk=instance.pk)
+        instance._old_instance = old
+
+
 @receiver(post_save, sender=models.Rule)
 @skip_raw
 def save_rule(sender, instance, **kwargs):
