@@ -80,8 +80,9 @@ Run Promgen using the following command.
 # https://docs.djangoproject.com/en/4.2/ref/settings/#allowed-hosts
 docker run --rm -p 8000:8000 -e ALLOWED_HOSTS=* -v ~/.config/promgen:/etc/promgen/ line/promgen
 
-# Run Promgen celery worker. Make sure to run it on the same machine as your Prometheus server to manage the config settings
-docker run --rm -v ~/.config/promgen:/etc/promgen/ -v /etc/prometheus:/etc/prometheus line/promgen worker
+# Run Promgen celery worker using Prometheus server's registered host and port.
+# Make sure to run it on the same machine as your Prometheus server to manage the config settings.
+docker run --rm -v ~/.config/promgen:/etc/promgen/ -v /etc/prometheus:/etc/prometheus line/promgen worker --queues prometheus001:9090
 
 # If you are using docker compose, you can spin up a demo environment
 docker-compose up -d

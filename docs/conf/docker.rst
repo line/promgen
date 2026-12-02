@@ -18,6 +18,7 @@ Running with Docker
     docker run -d --name promgen --network host -v /etc/promgen/:/etc/promgen/ -v /etc/prometheus:/etc/prometheus promgen:latest worker
 
     # Running a Promgen Celery worker to update Prometheus settings
-    # Assuming our Prometheus node is called prometheus-001 we should subscribe
-    # to a celery queue with the same name that is registered in Promgen
-    docker run -d --name promgen --network host -v /etc/promgen/:/etc/promgen/ -v /etc/prometheus:/etc/prometheus promgen:latest worker --queues prometheus-001
+    # Assuming we have a Prometheus server named ``prometheus-001`` listening on port ``9090``, we
+    # should subscribe to a celery queue named ``prometheus-001:9090``. The same name and port
+    # should be registered in Promgen.
+    docker run -d --name promgen --network host -v /etc/promgen/:/etc/promgen/ -v /etc/prometheus:/etc/prometheus promgen:latest worker --queues prometheus-001:9090

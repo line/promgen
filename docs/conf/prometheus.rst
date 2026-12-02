@@ -14,7 +14,8 @@ Worker Model (Push)
 
 Promgen's Push mode relies on `celery <http://docs.celeryproject.org>`__ to push updates to Prometheus.
 A Promgen worker is run on each Prometheus server which subscribes to a named queue to signal when to write
-out an updated configuration file, and update Prometheus.
+out an updated configuration file, and update Prometheus. Configure each worker to consume the registered
+server's ``host:port`` queue.
 
 .. code-block:: bash
 
@@ -24,13 +25,13 @@ out an updated configuration file, and update Prometheus.
     promgen register-server promshard prometheus002 9090
 
     # Then on each Prometheus server, we would want to run a celery worker with
-    # the queue name matching the name that we registered
-    celery -A promgen -l info --queues prometheus001
+    # the queue name matching the host and port that we registered
+    celery -A promgen -l info --queues prometheus001:9090
     # If running within docker, the same command would look like this
     docker run --rm \
         -v ~/.config/promgen:/etc/promgen/ \
         -v /etc/prometheus:/etc/prometheus \
-        line/promgen worker -l info --queues prometheus001
+        line/promgen worker -l info --queues prometheus001:9090
 
 
 Cron Model (Pull)

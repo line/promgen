@@ -26,7 +26,7 @@ services:
     # For our demo, we'll have the worker listen both on the
     # default celery queue (for notification processing) and
     # on the prometheus queue (for deploying targets/etc)
-    command: worker -l debug --queues prometheus,celery
+    command: worker -l debug --queues prometheus:9090,celery
     environment:
       <<: *x-promgen-env
     links:
