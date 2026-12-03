@@ -12,9 +12,8 @@ The middleware ensures three main things
 2. We store request.user globally so that we can retrieve it when logging users
    to our AuditLog
 
-3. Since many different actions can trigger a write of the scrape config or rules
-files, we need to handle some deduplication. This is handled by using the django
-caching system to set a key and then triggering the actual event from middleware
+3. Rule and URL writes are deduplicated using the Django cache and triggered by
+middleware. Committed scrape configuration changes are batched per request.
 """
 
 import json
@@ -29,7 +28,7 @@ from django.contrib.admindocs.views import simplify_regex
 from django.db.models import prefetch_related_objects
 
 from promgen import metrics, models, settings, util
-from promgen.signals import trigger_write_config, trigger_write_rules, trigger_write_urls
+from promgen.signals import batch_write_config, trigger_write_rules, trigger_write_urls
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -59,10 +58,10 @@ class PromgenMiddleware:
         if request.user.is_authenticated:
             _user.value = request.user
 
-        response = self.get_response(request)
+        with batch_write_config():
+            response = self.get_response(request)
 
         triggers = {
-            "Config": trigger_write_config.send,
             "Rules": trigger_write_rules.send,
             "URLs": trigger_write_urls.send,
         }

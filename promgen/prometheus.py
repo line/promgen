@@ -102,7 +102,7 @@ def render_urls(projects=None):
     return json.dumps(data, indent=2, sort_keys=True)
 
 
-def render_jobs(service=None, project=None, services=None, projects=None):
+def render_jobs(service=None, project=None, services=None, projects=None, shards=None):
     exporters = models.Exporter.objects.filter(enabled=True)
     if projects is not None:
         exporters = exporters.filter(project__in=projects)
@@ -112,6 +112,8 @@ def render_jobs(service=None, project=None, services=None, projects=None):
         exporters = exporters.filter(project__service=service)
     if services is not None:
         exporters = exporters.filter(project__service__in=services)
+    if shards is not None:
+        exporters = exporters.filter(project__shard__in=shards)
     labels = models.CustomLabelInstance.objects.select_related("custom_label").order_by(
         "custom_label__label_name", "pk"
     )
@@ -127,11 +129,35 @@ def render_jobs(service=None, project=None, services=None, projects=None):
             yield exporter, exporter.to_job()
 
 
-def render_config(service=None, project=None, services=None, projects=None):
+def render_config_by_projects_and_shard(projects=None, shard=None):
+    """
+    Render scrape_configs for each project so that we can write per-project configuration files.
+    """
+    jobs = render_jobs(projects=projects, shards=[shard])
+
+    jobs_by_project = collections.defaultdict(list)
+    for exporter, job in jobs:
+        jobs_by_project[exporter.project_id].append(job)
+    return {
+        project_id: yaml.dump(
+            {"scrape_configs": jobs_by_project[project_id]},
+            sort_keys=False,
+            default_flow_style=False,
+            indent=2,
+        )
+        for project_id in jobs_by_project
+    }
+
+
+def render_config(service=None, project=None, services=None, projects=None, shards=None):
     """
     Render only one scrape_configs block that contains all jobs.
     """
-    jobs = list(render_jobs(service=service, project=project, services=services, projects=projects))
+    jobs = list(
+        render_jobs(
+            service=service, project=project, services=services, projects=projects, shards=shards
+        )
+    )
     if jobs:
         scrape_configs = [job for _exporter, job in jobs]
         return yaml.dump(

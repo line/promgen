@@ -17,31 +17,71 @@ A Promgen worker is run on each Prometheus server which subscribes to a named qu
 out an updated configuration file, and update Prometheus. Configure each worker to consume the registered
 server's ``host:port`` queue.
 
-Set ``prometheus:targets`` in Promgen's configuration to the output file, for
-example:
+Set ``prometheus:config_dir`` in Promgen's configuration to the scrape
+configuration directory, for example:
 
 .. code-block:: yaml
 
     prometheus:
-      targets: /etc/prometheus/promgen-scrape.yml
+      config_dir: /etc/prometheus/scrape_configs.d
 
-Promgen writes a YAML document containing ``scrape_configs``. Configure a
-compatible Prometheus server to load that file from its main configuration:
+The worker writes files directly to this directory, which must already exist
+and be writable. Configure a separate directory for each server's worker. Each file is named
+``project-<project-id>.yml`` and contains that project's ``scrape_configs``
+for the server's datasource. Configure each Prometheus server to load its own
+directory, for example:
 
 .. code-block:: yaml
 
     scrape_config_files:
-      - /etc/prometheus/promgen-scrape.yml
+      - /etc/prometheus/scrape_configs.d/project-*.yml
 
 Each enabled exporter with hosts produces a scrape job containing
-``static_configs``. The generated file is a scrape configuration, not a
-``file_sd_configs`` target list. Remove any old ``file_sd_configs`` entry that
-loads the same targets to avoid duplicate scraping. Blackbox URL discovery is
-separate and continues to use ``file_sd_configs``.
+``static_configs``. Projects with no eligible jobs have no file; reconciliation
+removes an existing project file when it is no longer needed. The generated
+files are scrape configurations, not ``file_sd_configs`` target lists.
+Remove old target-list or aggregate scrape entries that load the same targets
+to avoid duplicate scraping. Blackbox URL discovery remains separate and uses
+``file_sd_configs``.
 
-When there are no enabled exporters with hosts, the renderer returns no
-configuration. The worker and ``export-targets`` file output cannot write it;
-the targets API returns an empty body.
+Each file begins with ``#`` followed by a SHA-256 hash of its rendered YAML.
+The worker compares this header before replacing a file and only reads the
+header for that comparison. Changes to the body that leave the header intact
+are therefore not detected. Replacements are atomic per file.
+
+Request middleware batches affected project IDs by datasource and queues them
+after their transactions commit. Nested batches share the same collection; a
+full reconciliation request takes precedence over individual project IDs.
+Code making changes outside a request must use ``batch_write_config()`` to
+collect configuration notifications. Ordinary updates target the registered
+servers for the affected datasources; a project moved between datasources is
+queued for both its old and new datasource.
+
+Some bulk operations do not emit model signals. In particular, ``Farm.refresh``
+uses ``bulk_create`` for added hosts, so an addition alone does not enqueue a
+scrape update. A later affected change or a manual full reconciliation is
+needed to publish it.
+
+``sanitize_config`` requests a full reconciliation for every registered
+server. It is not scheduled automatically by the current configuration. To
+request one manually from a Promgen environment:
+
+.. code-block:: bash
+
+    promgen shell -c 'from promgen.tasks import sanitize_config; sanitize_config()'
+
+The corresponding server workers must be running. A server removed from the
+database is no longer discoverable by sanitization, and a reconciliation task
+requires its server to remain registered. When a datasource and its server
+records are deleted together, files on those former servers require separate
+cleanup.
+
+Targeted dispatch currently passes project IDs as a Python ``set``. With
+Celery's default JSON serializer this cannot be serialized, so those tasks
+fail to enqueue. Full sanitization does not send a project ID set.
+
+The current ``reload_prometheus`` task is a no-op. Reload Prometheus separately
+after updating scrape files when using a configuration that requires a reload.
 
 .. code-block:: bash
 
@@ -88,9 +128,10 @@ to be able to access Promgen over HTTP.
     # Tell Prometheus to reload
     curl -XPOST http://localhost:9090/-/reload
 
-Use the same ``scrape_config_files`` entry shown above. The API returns an empty
-body when no jobs are generated; in that case this example leaves the existing
-file in place. Service- and project-scoped target endpoints are available at
+For this pull example, configure ``scrape_config_files`` to load
+``/etc/prometheus/promgen-scrape.yml`` rather than the per-project wildcard.
+The API returns an empty body when no jobs are generated; in that case this
+example leaves the existing file in place. Service- and project-scoped target endpoints are available at
 ``/api/service/<name>/targets/`` and ``/api/project/<name>/targets/``, subject
 to the user's access permissions.
 
@@ -104,17 +145,20 @@ web instance.
 
 .. code-block:: bash
 
-    # Internally Promgen uses an atomic write function so you can give
-    # it the path where you want to save it and have it --reload automatically
-    promgen export-targets /etc/prometheus/promgen-scrape.yml --reload
+    # Write one aggregate scrape configuration using an atomic replacement
+    promgen export-targets /etc/prometheus/promgen-scrape.yml
+
+When no jobs are available, file output contains ``scrape_configs: []``.
+The ``--reload`` option calls ``reload_prometheus``, which is currently a no-op.
 
 
 Filtering Targets
 -----------------
 
-Generated static targets carry the ``__shard`` label. To filter by shard, add a
-relabel rule to each generated scrape job, for example in a post-processing
-step:
+Worker-generated files are already filtered to the server's datasource.
+Aggregate pull output can contain several datasources. Its static targets carry
+the ``__shard`` label; to filter them, add a relabel rule to each generated
+scrape job, for example in a post-processing step:
 
 .. code-block:: yaml
 
