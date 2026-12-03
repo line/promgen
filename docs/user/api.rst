@@ -25,6 +25,14 @@ appropriate permissions to access them.
 
 .. http:get:: /api/v1/targets
 
+   Returns a YAML document with a ``scrape_configs`` list, despite the
+   ``application/json`` response content type. The body is empty when no
+   enabled exporter has hosts. Load the document through Prometheus
+   ``scrape_config_files``, not ``file_sd_configs``.
+
+   ``POST`` still expects the legacy JSON target list; it does not accept this
+   YAML scrape configuration as input.
+
 .. http:get:: /api/v1/rules
 
 .. http:get:: /api/v1/urls
