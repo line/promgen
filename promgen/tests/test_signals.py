@@ -5,13 +5,29 @@ from unittest import mock
 
 from guardian.shortcuts import assign_perm, remove_perm
 
-from promgen import models, tests
+from promgen import models, signals, tests
 from promgen.notification.user import NotificationUser
 
 
 class SignalTest(tests.PromgenTest):
     def setUp(self):
         self.user = self.force_login(username="demo")
+
+    def test_signals_dispatch_to_each_server_queue(self):
+        models.Prometheus.objects.create(shard_id=1, host="server", port=9090)
+        models.Prometheus.objects.create(shard_id=2, host="server", port=9091)
+        for signal, task in (
+            (signals.trigger_write_config, "write_config"),
+            (signals.trigger_write_rules, "write_rules"),
+            (signals.trigger_write_urls, "write_urls"),
+        ):
+            with self.subTest(task=task), mock.patch(f"promgen.tasks.{task}.apply_async") as send:
+                signal.send(self)
+                signal.send(self, force=True)
+                self.assertCountEqual(
+                    send.call_args_list,
+                    [mock.call(queue="server:9090"), mock.call(queue="server:9091")],
+                )
 
     @mock.patch("promgen.models.Audit.log")
     @mock.patch("promgen.signals.trigger_write_config.send")

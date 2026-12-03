@@ -8,8 +8,8 @@ notifications (see: :ref:`alert_worker`) or pushing updates to Prometheus (see: 
 
 Tasks are sent to workers using Redis as the message broker. Tasks that relate to a specific
 Prometheus server, such as writing configuration files and reloading Prometheus, are sent to a queue
-named after that server. Other tasks, such as sending alert notifications, are sent to a default
-queue named "celery".
+named after that server's ``host:port`` combination. Other tasks, such as sending alert
+notifications, are sent to a default queue named "celery".
 
 Retrying Timed Out Tasks
 -------------------------
