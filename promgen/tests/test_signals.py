@@ -3,6 +3,7 @@
 
 from unittest import mock
 
+from django.db import transaction
 from guardian.shortcuts import assign_perm, remove_perm
 
 from promgen import models, signals, tests
@@ -17,7 +18,6 @@ class SignalTest(tests.PromgenTest):
         models.Prometheus.objects.create(shard_id=1, host="server", port=9090)
         models.Prometheus.objects.create(shard_id=2, host="server", port=9091)
         for signal, task in (
-            (signals.trigger_write_config, "write_config"),
             (signals.trigger_write_rules, "write_rules"),
             (signals.trigger_write_urls, "write_urls"),
         ):
@@ -39,7 +39,7 @@ class SignalTest(tests.PromgenTest):
 
         # Create a test farm
         farm = models.Farm.objects.create(name="farm", project=project)
-        models.Host.objects.create(name="Host", farm=farm)
+        host = models.Host.objects.create(name="Host", farm=farm)
 
         e1 = models.Exporter.objects.create(
             job="Exporter 1",
@@ -53,9 +53,10 @@ class SignalTest(tests.PromgenTest):
             project=project,
         )
 
-        # Should be called once for each created exporter
-        self.assertEqual(write_mock.call_count, 2, "Two write calls")
-        write_mock.assert_has_calls([mock.call(e1), mock.call(e2)])
+        self.assertEqual(
+            write_mock.call_args_list,
+            [mock.call(project), mock.call(farm), mock.call(host), mock.call(e1), mock.call(e2)],
+        )
 
     @mock.patch("promgen.models.Audit.log")
     @mock.patch("promgen.signals.trigger_write_config.send")
@@ -66,39 +67,36 @@ class SignalTest(tests.PromgenTest):
 
         # Create a test farm
         farm = models.Farm.objects.create(name="farm", project=project)
-        models.Host.objects.create(name="Host", farm=farm)
+        host = models.Host.objects.create(name="Host", farm=farm)
 
-        # Farm but no exporters so no call
-        self.assertEqual(write_mock.call_count, 0, "Should not be called without exporters")
+        self.assertEqual(
+            write_mock.call_args_list, [mock.call(project), mock.call(farm), mock.call(host)]
+        )
 
-        models.Exporter.objects.create(
+        first_exporter = models.Exporter.objects.create(
             job="Exporter 1",
             port=1234,
             project=project,
         )
-        # Create an exporter so our call should be 1
-        self.assertEqual(write_mock.call_count, 1, "Should be called after creating exporter")
+        self.assertEqual(write_mock.call_args_list[-1], mock.call(first_exporter))
 
         farm.delete()
         # For our test case, we refresh our copy from the DB to reflect the
         # deleted farm.
         project.refresh_from_db()
 
-        # Deleting our farm will call pre_delete on Farm and post_save on project
-        self.assertEqual(write_mock.call_count, 3, "Should be called after deleting farm")
+        deleted_host = write_mock.call_args_list[-2].args[0]
+        self.assertIsInstance(deleted_host, models.Host)
+        self.assertEqual(deleted_host.name, host.name)
+        self.assertEqual(write_mock.call_args_list[-1], mock.call(farm))
 
-        models.Exporter.objects.create(
+        second_exporter = models.Exporter.objects.create(
             job="Exporter 2",
             port=1234,
             project=project,
         )
-        # Deleting our farm means our config is inactive, so no additional calls
-        # from creating exporter
-        self.assertEqual(
-            write_mock.call_count,
-            3,
-            "No farms, so should not be called after deleting exporter",
-        )
+        self.assertEqual(write_mock.call_count, 7)
+        self.assertEqual(write_mock.call_args_list[-1], mock.call(second_exporter))
 
     @mock.patch("promgen.models.Audit.log")
     def test_check_permissions_and_unsubscribe_notification(self, log_mock):
@@ -243,3 +241,224 @@ class SignalTest(tests.PromgenTest):
             "User should remain subscribed from project when project changes service"
             " because they have permission on the new service",
         )
+
+
+class BatchWriteConfigTest(tests.PromgenTest):
+    def setUp(self):
+        models.Project.objects.filter(pk=2).update(service_id=1, shard_id=2)
+        models.Prometheus.objects.create(shard_id=1, host="server", port=9090)
+        models.Prometheus.objects.create(shard_id=2, host="server", port=9091)
+        queue_patch = mock.patch("promgen.tasks.write_config.apply_async")
+        sanitize_patch = mock.patch("promgen.tasks.sanitize_config")
+        self.queue = queue_patch.start()
+        self.sanitize = sanitize_patch.start()
+        self.addCleanup(queue_patch.stop)
+        self.addCleanup(sanitize_patch.stop)
+
+    def assert_batch(self, projects, full=False):
+        batch = signals._config_batch.get()
+        self.assertIsNotNone(batch)
+        self.assertEqual(dict(batch["projects"]), projects)
+        self.assertEqual(batch["full"], full)
+
+    def test_batch_deduplicates_projects_and_routes_by_server(self):
+        with signals.batch_write_config():
+            with self.captureOnCommitCallbacks(execute=True):
+                models.Host.objects.get(pk=1).save()
+                models.Exporter.objects.get(pk=1).save()
+                models.Service.objects.get(pk=1).save()
+            self.assert_batch({1: {1}, 2: {2}})
+            self.queue.assert_not_called()
+
+        self.assertIsNone(signals._config_batch.get())
+        self.assertCountEqual(
+            self.queue.call_args_list,
+            [
+                mock.call(
+                    queue="server:9090", kwargs={"project_ids": {1}, "server": "server:9090"}
+                ),
+                mock.call(
+                    queue="server:9091", kwargs={"project_ids": {2}, "server": "server:9091"}
+                ),
+            ],
+        )
+        self.sanitize.assert_not_called()
+
+    def test_model_saves_record_affected_projects(self):
+        cases = (
+            # instance, dict of {shard_id: set of project_ids}
+            (models.Host.objects.get(pk=1), {1: {1}}),
+            (models.Farm.objects.get(pk=2), {2: {2}}),
+            (models.Exporter.objects.get(pk=2), {2: {2}}),
+            (models.Project.objects.get(pk=1), {1: {1}}),
+            (models.Service.objects.get(pk=1), {1: {1}, 2: {2}}),
+            (models.Shard.objects.get(pk=1), {1: {1}}),
+            (models.CustomLabel.objects.get(pk=1), {1: {1}, 2: {2}}),
+            (models.CustomLabelInstance.objects.get(pk=1), {1: {1}, 2: {2}}),
+        )
+        for instance, expected in cases:
+            with self.subTest(model=type(instance).__name__):
+                self.queue.reset_mock()
+                with signals.batch_write_config():
+                    with self.captureOnCommitCallbacks(execute=True):
+                        instance.save()
+                    self.assert_batch(expected)
+                    self.queue.assert_not_called()
+                self.assertEqual(self.queue.call_count, len(expected))
+
+    def test_batch_combines_projects_for_all_servers_in_a_shard(self):
+        project = models.Project.objects.create(
+            name="third-project", service_id=1, shard_id=1, owner_id=1
+        )
+        models.Prometheus.objects.create(shard_id=1, host="replica", port=9090)
+        with signals.batch_write_config():
+            with self.captureOnCommitCallbacks(execute=True):
+                models.Service.objects.get(pk=1).save()
+            self.assert_batch({1: {1, project.pk}, 2: {2}})
+        self.assertCountEqual(
+            self.queue.call_args_list,
+            [
+                mock.call(
+                    queue="server:9090",
+                    kwargs={"project_ids": {1, project.pk}, "server": "server:9090"},
+                ),
+                mock.call(
+                    queue="replica:9090",
+                    kwargs={"project_ids": {1, project.pk}, "server": "replica:9090"},
+                ),
+                mock.call(
+                    queue="server:9091", kwargs={"project_ids": {2}, "server": "server:9091"}
+                ),
+            ],
+        )
+
+    def test_project_move_records_old_and_new_shards(self):
+        project = models.Project.objects.get(pk=1)
+        with signals.batch_write_config():
+            with self.captureOnCommitCallbacks(execute=True):
+                project.shard_id = 2
+                project.save()
+            self.assert_batch({1: {1}, 2: {1}})
+        self.assertCountEqual(
+            self.queue.call_args_list,
+            [
+                mock.call(
+                    queue="server:9090", kwargs={"project_ids": {1}, "server": "server:9090"}
+                ),
+                mock.call(
+                    queue="server:9091", kwargs={"project_ids": {1}, "server": "server:9091"}
+                ),
+            ],
+        )
+
+    def test_deletions_record_project_ids_before_cascade(self):
+        with signals.batch_write_config():
+            with self.captureOnCommitCallbacks(execute=True):
+                models.Host.objects.get(pk=1).delete()
+                models.Project.objects.get(pk=2).delete()
+            self.assert_batch({1: {1}, 2: {2}})
+        self.assertFalse(models.Project.objects.filter(pk=2).exists())
+        self.assertCountEqual(
+            self.queue.call_args_list,
+            [
+                mock.call(
+                    queue="server:9090", kwargs={"project_ids": {1}, "server": "server:9090"}
+                ),
+                mock.call(
+                    queue="server:9091", kwargs={"project_ids": {2}, "server": "server:9091"}
+                ),
+            ],
+        )
+
+    def test_label_deletion_records_all_affected_projects(self):
+        with signals.batch_write_config():
+            with self.captureOnCommitCallbacks(execute=True):
+                models.CustomLabel.objects.get(pk=1).delete()
+            self.assert_batch({1: {1}, 2: {2}})
+        self.assertEqual(self.queue.call_count, 2)
+
+    def test_deleting_exporter_and_farm_records_their_projects(self):
+        with signals.batch_write_config():
+            with self.captureOnCommitCallbacks(execute=True):
+                models.Exporter.objects.get(pk=2).delete()
+                models.Farm.objects.get(pk=1).delete()
+            self.assert_batch({1: {1}, 2: {2}})
+        self.assertEqual(self.queue.call_count, 2)
+
+    def test_deleting_service_records_projects_before_cascade(self):
+        with signals.batch_write_config():
+            with self.captureOnCommitCallbacks(execute=True):
+                models.Service.objects.get(pk=1).delete()
+            self.assert_batch({1: {1}, 2: {2}})
+        self.assertEqual(self.queue.call_count, 2)
+
+    def test_deleting_shard_records_affected_projects(self):
+        with signals.batch_write_config():
+            with self.captureOnCommitCallbacks(execute=True):
+                models.Shard.objects.get(pk=1).delete()
+            self.assert_batch({1: {1}})
+
+    def test_nested_batches_share_and_flush_the_same_projects(self):
+        with signals.batch_write_config():
+            outer = signals._config_batch.get()
+            with self.captureOnCommitCallbacks(execute=True):
+                models.Host.objects.get(pk=1).save()
+            with signals.batch_write_config():
+                self.assertIs(signals._config_batch.get(), outer)
+                with self.captureOnCommitCallbacks(execute=True):
+                    models.Exporter.objects.get(pk=2).save()
+                self.assert_batch({1: {1}, 2: {2}})
+            self.queue.assert_not_called()
+        self.assertEqual(self.queue.call_count, 2)
+        self.assertIsNone(signals._config_batch.get())
+
+    def test_batch_waits_for_outer_transaction_commit(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            with transaction.atomic():
+                with signals.batch_write_config():
+                    models.Host.objects.get(pk=1).save()
+                    self.assert_batch({})
+                self.queue.assert_not_called()
+            self.queue.assert_not_called()
+        self.queue.assert_called_once_with(
+            queue="server:9090", kwargs={"project_ids": {1}, "server": "server:9090"}
+        )
+
+    def test_rollback_does_not_add_projects_to_batch(self):
+        with signals.batch_write_config():
+            with self.captureOnCommitCallbacks(execute=True):
+                models.Host.objects.get(pk=1).save()
+                with transaction.atomic():
+                    models.Exporter.objects.get(pk=2).save()
+                    transaction.set_rollback(True)
+            self.assert_batch({1: {1}})
+        self.queue.assert_called_once_with(
+            queue="server:9090", kwargs={"project_ids": {1}, "server": "server:9090"}
+        )
+
+    def test_outer_transaction_rollback_does_not_queue(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            with transaction.atomic():
+                with signals.batch_write_config():
+                    models.Host.objects.get(pk=1).save()
+                    self.assert_batch({})
+                transaction.set_rollback(True)
+        self.queue.assert_not_called()
+        self.sanitize.assert_not_called()
+
+    def test_full_reconciliation_supersedes_queued_projects(self):
+        with signals.batch_write_config():
+            with self.captureOnCommitCallbacks(execute=True):
+                models.Host.objects.get(pk=1).save()
+                signals.trigger_write_config.send(self)
+            self.assert_batch({1: {1}}, full=True)
+        self.sanitize.assert_called_once_with()
+        self.queue.assert_not_called()
+
+    def test_unbatched_and_unaffected_changes_do_not_queue(self):
+        models.Host.objects.get(pk=1).save()
+        with signals.batch_write_config():
+            models.Service.objects.get(pk=2).save()
+            self.assert_batch({})
+        self.queue.assert_not_called()
+        self.sanitize.assert_not_called()

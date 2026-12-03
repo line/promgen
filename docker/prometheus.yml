@@ -17,7 +17,7 @@ alerting:
       - alertmanager:9093
 
 scrape_config_files:
-  - "/etc/prometheus/promgen-scrape.yml"
+  - "/etc/prometheus/scrape_configs.d/*.yml"
     # In an advanced setup, you would want to tell Prometheus to scrape only a
     # subset of targets where the __shard label should correspond to the same
     # shard name within Promgen. This is a bit more fragile than I initially

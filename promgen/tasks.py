@@ -1,8 +1,10 @@
 # Copyright (c) 2017 LINE Corporation
 # These sources are released under the terms of the MIT license: see LICENSE
 import collections
+import hashlib
 import logging
 import os
+import re
 import socket
 from datetime import datetime
 
@@ -181,12 +183,13 @@ def send_notification(*args, alert_pk, **kwargs):
 
 @shared_task(base=BaseTaskWithRetry)
 def reload_prometheus():
-    from promgen import signals
-
-    target = util.join_url(util.setting("prometheus:url"), "/-/reload")
-    response = util.post(target)
-    response.raise_for_status()
-    signals.post_reload.send(response)
+    # from promgen import signals
+    #
+    # target = util.join_url(util.setting("prometheus:url"), "/-/reload")
+    # response = util.post(target)
+    # response.raise_for_status()
+    # signals.post_reload.send(response)
+    pass
 
 
 @shared_task(base=BaseTaskWithRetry)
@@ -208,14 +211,62 @@ def write_urls(path=None, reload=True, chmod=0o644):
         reload_prometheus()
 
 
+def _reconcile_configs_for_server(directory, chmod, server, project_ids=None):
+    host, port = server.rsplit(":", 1)
+    shard = models.Prometheus.objects.get(host=host, port=int(port)).shard
+    projects = None
+    if project_ids is not None:
+        projects = models.Project.objects.filter(pk__in=project_ids)
+
+    # Render config
+    rendered = prometheus.render_config_by_projects_and_shard(projects, shard)
+    desired = {project_id: content.encode("utf-8") for project_id, content in rendered.items()}
+
+    # Write config
+    for project_id, content in desired.items():
+        path = os.path.join(directory, f"project-{project_id}.yml")
+        with atomic_write(path, mode="wb", overwrite=True) as fp:
+            os.chmod(fp.name, chmod)
+            fp.write(content)
+
+    # Clean up config
+    if project_ids is None:
+        candidates = []
+        for entry in os.scandir(directory):
+            match = re.fullmatch(r"project-([1-9][0-9]*)\.yml", entry.name)
+            if match:
+                candidates.append((int(match.group(1)), entry.path))
+    else:
+        candidates = [
+            (project_id, os.path.join(directory, f"project-{project_id}.yml"))
+            for project_id in project_ids
+        ]
+    for project_id, path in candidates:
+        if project_id in desired:
+            continue
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+
+
 @shared_task(base=BaseTaskWithRetry)
-def write_config(path=None, reload=True, chmod=0o644):
-    if path is None:
-        path = util.setting("prometheus:targets")
-    with atomic_write(path, overwrite=True) as fp:
-        # Set mode on our temporary file before we write and move it
-        os.chmod(fp.name, chmod)
-        fp.write(prometheus.render_config())
+def sanitize_config():
+    """Full scrape configuration reconciliation on every server."""
+    for server in models.Prometheus.objects.all():
+        write_config.apply_async(queue=str(server), kwargs={"server": str(server)})
+
+
+@shared_task(base=BaseTaskWithRetry)
+def write_config(server, directory=None, reload=True, chmod=0o644, project_ids=None):
+    if server is None:
+        raise ValueError("server is required")
+
+    if directory is None:
+        directory = util.setting("prometheus:config_dir")
+
+    _reconcile_configs_for_server(directory, chmod, server, project_ids)
+
     if reload:
         reload_prometheus()
 
