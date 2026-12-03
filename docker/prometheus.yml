@@ -16,11 +16,8 @@ alerting:
     - targets:
       - alertmanager:9093
 
-scrape_configs:
-  - job_name: 'promgen'
-    file_sd_configs:
-      - files:
-        - "/etc/prometheus/promgen.json"
+scrape_config_files:
+  - "/etc/prometheus/promgen-scrape.yml"
     # In an advanced setup, you would want to tell Prometheus to scrape only a
     # subset of targets where the __shard label should correspond to the same
     # shard name within Promgen. This is a bit more fragile than I initially
@@ -31,6 +28,7 @@ scrape_configs:
     #   regex: docker-demo
     #   action: keep
 
+scrape_configs:
   - job_name: 'blackbox'
     metrics_path: /probe
     file_sd_configs:
