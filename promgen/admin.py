@@ -7,6 +7,7 @@ from django import forms
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 from django.contrib.auth.models import User
+from django.db import transaction
 from django.urls import path
 from django.utils.html import format_html
 from knox.admin import AuthTokenAdmin
@@ -26,6 +27,18 @@ class FilterInline(admin.TabularInline):
 @admin.register(models.Host)
 class HostAdmin(admin.ModelAdmin):
     list_display = ("name", "farm")
+
+    def delete_queryset(self, request, queryset):
+        from promgen.signals import suppress_host_write_config, trigger_write_config
+
+        with transaction.atomic():
+            farm_ids = set(queryset.values_list("farm_id", flat=True))
+            farms = list(models.Farm.objects.filter(pk__in=farm_ids).select_related("project"))
+            with suppress_host_write_config():
+                deleted, _ = queryset.delete()
+            if deleted:
+                for farm in farms:
+                    trigger_write_config.send(farm)
 
 
 @admin.register(models.Shard)

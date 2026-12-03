@@ -28,6 +28,7 @@ trigger_write_rules = Signal()
 trigger_write_urls = Signal()
 post_reload = Signal()
 _config_batch = ContextVar("config_batch", default=None)
+_suppress_host_write_config = ContextVar("suppress_host_write_config", default=False)
 
 
 def _queue_write_config(projects_by_shard):
@@ -71,6 +72,15 @@ def batch_write_config():
         # Earlier transactions may already have committed within this context.
         flush()
         transaction.on_commit(flush)
+
+
+@contextmanager
+def suppress_host_write_config():
+    token = _suppress_host_write_config.set(True)
+    try:
+        yield
+    finally:
+        _suppress_host_write_config.reset(token)
 
 
 def run_once(signal):
@@ -312,12 +322,14 @@ def delete_url(sender, instance, **kwargs):
 @receiver(post_save, sender=models.Host)
 @skip_raw
 def save_host(sender, instance, **kwargs):
-    trigger_write_config.send(instance)
+    if not _suppress_host_write_config.get():
+        trigger_write_config.send(instance)
 
 
 @receiver(pre_delete, sender=models.Host)
 def delete_host(sender, instance, **kwargs):
-    trigger_write_config.send(instance)
+    if not _suppress_host_write_config.get():
+        trigger_write_config.send(instance)
 
 
 @receiver(pre_delete, sender=models.Farm)
