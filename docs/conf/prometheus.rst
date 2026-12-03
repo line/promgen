@@ -17,6 +17,32 @@ A Promgen worker is run on each Prometheus server which subscribes to a named qu
 out an updated configuration file, and update Prometheus. Configure each worker to consume the registered
 server's ``host:port`` queue.
 
+Set ``prometheus:targets`` in Promgen's configuration to the output file, for
+example:
+
+.. code-block:: yaml
+
+    prometheus:
+      targets: /etc/prometheus/promgen-scrape.yml
+
+Promgen writes a YAML document containing ``scrape_configs``. Configure a
+compatible Prometheus server to load that file from its main configuration:
+
+.. code-block:: yaml
+
+    scrape_config_files:
+      - /etc/prometheus/promgen-scrape.yml
+
+Each enabled exporter with hosts produces a scrape job containing
+``static_configs``. The generated file is a scrape configuration, not a
+``file_sd_configs`` target list. Remove any old ``file_sd_configs`` entry that
+loads the same targets to avoid duplicate scraping. Blackbox URL discovery is
+separate and continues to use ``file_sd_configs``.
+
+When there are no enabled exporters with hosts, the renderer returns no
+configuration. The worker and ``export-targets`` file output cannot write it;
+the targets API returns an empty body.
+
 .. code-block:: bash
 
     # Assuming we have a Prometheus shard named promshard and two servers we
@@ -53,17 +79,23 @@ to be able to access Promgen over HTTP.
 
     #!/bin/sh
     set -e
-    # Download all the targets from Promgen to a temporary file
+    # Download the scrape configuration from Promgen to a temporary file
     # Permission required: "promgen.read_config"
-    curl -H "Authorization: Token $PROMGEN_TOKEN" http://promgen/api/v1/targets --output /etc/prometheus/targets.tmp
-    # Optionally you could download from a specific service or project if you have at least VIEWER permissions on that service or project.
-    # curl -H "Authorization: Token $PROMGEN_TOKEN" http://promgen/service/123/targets -o /etc/prometheus/targets.tmp
-    # curl -H "Authorization: Token $PROMGEN_TOKEN" http://promgen/project/456/targets -o /etc/prometheus/targets.tmp
-    # Move our file to make it more atomic
-    mv /etc/prometheus/targets.tmp /etc/prometheus/targets.json
+    curl --fail --silent --show-error -H "Authorization: Token $PROMGEN_TOKEN" \
+      http://promgen/api/v1/targets --output /etc/prometheus/targets.tmp
+    test -s /etc/prometheus/targets.tmp
+    mv /etc/prometheus/targets.tmp /etc/prometheus/promgen-scrape.yml
     # Tell Prometheus to reload
     curl -XPOST http://localhost:9090/-/reload
 
+Use the same ``scrape_config_files`` entry shown above. The API returns an empty
+body when no jobs are generated; in that case this example leaves the existing
+file in place. Service- and project-scoped target endpoints are available at
+``/api/service/<name>/targets/`` and ``/api/project/<name>/targets/``, subject
+to the user's access permissions.
+
+The ``import-jobs`` command and the ``POST /api/v1/targets`` endpoint still
+accept legacy JSON target lists, not the generated YAML scrape configuration.
 
 If it's possible to install Promgen, then there is a Promgen helper command that
 handles the same basic steps as the above command. This will however require
@@ -74,25 +106,29 @@ web instance.
 
     # Internally Promgen uses an atomic write function so you can give
     # it the path where you want to save it and have it --reload automatically
-    promgen targets /etc/prometheus/targets.json --reload
+    promgen export-targets /etc/prometheus/promgen-scrape.yml --reload
 
 
-Filtering Targets (Both)
-------------------------
+Filtering Targets
+-----------------
 
-In both models, you will want to ensure that the Prometheus server only scrapes
-the correct subset of targets. Ensure that the correct rewrite_labels is configured
+Generated static targets carry the ``__shard`` label. To filter by shard, add a
+relabel rule to each generated scrape job, for example in a post-processing
+step:
 
 .. code-block:: yaml
 
-    - job_name: 'promgen'
-      file_sd_configs:
-        - files:
-          - "/etc/prometheus/promgen.json"
+    scrape_configs:
+    - job_name: 'example-project-1'
+      static_configs:
+      - targets: ['host.example.com:9100']
+        labels:
+          __shard: promshard
       relabel_configs:
       - source_labels: [__shard]
-        # Our regex value here should match the shard name (exported as __shard)
-        # that shows up in Promgen. In the case we want our Prometheus server to
-        # scrape all targets, then we can omit the relable config.
         regex: promshard
         action: keep
+
+Promgen does not add this filter automatically. A worker overwrites its output
+file on the next deployment, so apply any post-processing outside that managed
+file before loading it in Prometheus.

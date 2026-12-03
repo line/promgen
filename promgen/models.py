@@ -7,6 +7,7 @@ import datetime
 import json
 import logging
 import time
+from urllib.parse import parse_qs, urlparse
 
 import django.contrib.sites.models
 import knox.models
@@ -565,6 +566,52 @@ class Exporter(BaseExporter):
                     )
 
         return dict(query())
+
+    @property
+    def targets(self):
+        return [f"{host.name}:{self.port}" for host in self.project.farm.host_set.all()]
+
+    @property
+    def labels(self):
+        labels = {
+            "__shard": self.project.shard.name,
+            "service": self.project.service.name,
+            "project": self.project.name,
+            "farm": self.project.farm.name,
+            "__farm_source": self.project.farm.source,
+            "job": self.job,
+            "__scheme__": self.scheme,
+        }
+
+        for custom_label_instance in self.project.service.custom_labels.all():
+            if custom_label_instance.custom_label.is_added_to_metric:
+                labels[custom_label_instance.custom_label.label_name] = custom_label_instance.value
+
+        for custom_label_instance in self.project.custom_labels.all():
+            if custom_label_instance.custom_label.is_added_to_metric:
+                labels[custom_label_instance.custom_label.label_name] = custom_label_instance.value
+
+        if self.path:
+            parsed = urlparse(self.path)
+            labels["__metrics_path__"] = parsed.path
+            query_params = parse_qs(parsed.query)
+            for key, value in query_params.items():
+                labels[f"__param_{key}"] = value[0]
+
+        return labels
+
+    def to_job(self):
+        job = {
+            "job_name": f"{self.project.name}-{self.pk}",
+            "scheme": self.scheme,
+            "static_configs": [
+                {
+                    "targets": self.targets,
+                    "labels": self.labels,
+                },
+            ],
+        }
+        return job
 
 
 class Probe(models.Model):

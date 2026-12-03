@@ -72,7 +72,7 @@ class AllViewSet(viewsets.ViewSet):
         if self.request.user.is_superuser:
             return HttpResponse(
                 prometheus.render_config(),
-                content_type="application/json",
+                content_type="application/yaml",
             )
 
         # if the user is not a superuser, we need to filter the targets by the user's permissions
@@ -82,7 +82,7 @@ class AllViewSet(viewsets.ViewSet):
 
         return HttpResponse(
             prometheus.render_config(services=services, projects=projects, farms=farms),
-            content_type="application/json",
+            content_type="application/yaml",
         )
 
     @action(detail=False, methods=["get"], renderer_classes=[renderers.renderers.JSONRenderer])

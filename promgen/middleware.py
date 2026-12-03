@@ -12,7 +12,7 @@ The middleware ensures three main things
 2. We store request.user globally so that we can retrieve it when logging users
    to our AuditLog
 
-3. Since many different actions can trigger a write of the target.json or rules
+3. Since many different actions can trigger a write of the scrape config or rules
 files, we need to handle some deduplication. This is handled by using the django
 caching system to set a key and then triggering the actual event from middleware
 """
