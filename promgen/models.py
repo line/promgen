@@ -413,21 +413,30 @@ class Farm(models.Model):
 
     def refresh(self):
         target = set()
-        current = {host.name for host in self.host_set.all()}
         for entry in plugins.discovery():
             if self.source == entry.name:
                 target.update(entry.load()().fetch(self.name))
 
-        remove = current - target
-        add = target - current
+        from promgen.signals import suppress_host_write_config, trigger_write_config
 
-        if add:
-            Audit.log(f"Adding {add} to {self}", self)
-            Host.objects.bulk_create([Host(name=name, farm_id=self.id) for name in add])
+        with transaction.atomic():
+            farm = type(self).objects.get(pk=self.pk)
+            if (farm.name, farm.source) != (self.name, self.source):
+                raise ValueError("Farm changed during refresh; retry the operation")
+            current = set(Host.objects.filter(farm_id=farm.pk).values_list("name", flat=True))
+            remove = current - target
+            add = target - current
+            if add:
+                Audit.log(f"Adding {add} to {farm}", farm)
+                Host.objects.bulk_create([Host(name=name, farm_id=farm.id) for name in add])
 
-        if remove:
-            Audit.log(f"Removing {add} from {self}", self)
-            Host.objects.filter(farm=self, name__in=remove).delete()
+            if remove:
+                Audit.log(f"Removing {remove} from {farm}", farm)
+                with suppress_host_write_config():
+                    Host.objects.filter(farm=farm, name__in=remove).delete()
+
+            if add or remove:
+                trigger_write_config.send(farm)
 
         return add, remove
 
