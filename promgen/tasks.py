@@ -225,8 +225,18 @@ def _reconcile_configs_for_server(directory, chmod, server, project_ids=None):
     # Write config
     for project_id, content in desired.items():
         path = os.path.join(directory, f"project-{project_id}.yml")
+        new_digest = b"#" + hashlib.sha256(content).hexdigest().encode("ascii") + b"\n"
+        current_digest = None
+        try:
+            with open(path, "rb") as fp:
+                current_digest = fp.readline(256)
+        except FileNotFoundError:
+            pass
+        if new_digest == current_digest:
+            continue
         with atomic_write(path, mode="wb", overwrite=True) as fp:
             os.chmod(fp.name, chmod)
+            fp.write(new_digest)
             fp.write(content)
 
     # Clean up config
