@@ -63,8 +63,9 @@ scrape update. A later affected change or a manual full reconciliation is
 needed to publish it.
 
 ``sanitize_config`` requests a full reconciliation for every registered
-server. It is not scheduled automatically by the current configuration. To
-request one manually from a Promgen environment:
+server. Celery Beat schedules it every 300 seconds by default. See
+:ref:`celery_beat` for setup and configuration. To request a reconciliation
+manually from a Promgen environment:
 
 .. code-block:: bash
 

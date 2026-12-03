@@ -36,6 +36,15 @@ services:
     volumes:
       - ./docker:/etc/prometheus
 
+  sanitize:
+    image: line/promgen
+    command: sanitize -l debug
+    environment:
+      <<: *x-promgen-env
+    depends_on:
+      - mysql
+      - redis
+
   prometheus:
     image: prom/prometheus
     links:

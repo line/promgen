@@ -212,6 +212,13 @@ except Exception:
     CELERY_TASK_ALWAYS_EAGER = True
 
 CELERY_TASK_SOFT_TIME_LIMIT = env.int("CELERY_TASK_SOFT_TIME_LIMIT", default=30)
+PROMGEN_CONFIG_SANITIZE_INTERVAL = env.int("PROMGEN_CONFIG_SANITIZE_INTERVAL", default=300)
+CELERY_BEAT_SCHEDULE = {
+    "sanitize-scrape-config": {
+        "task": "promgen.tasks.sanitize_config",
+        "schedule": PROMGEN_CONFIG_SANITIZE_INTERVAL,
+    },
+}
 
 try:
     # If debug_toolbar is not available, we will remove it from our middleware

@@ -11,6 +11,43 @@ Prometheus server, such as writing configuration files and reloading Prometheus,
 named after that server's ``host:port`` combination. Other tasks, such as sending alert
 notifications, are sent to a default queue named "celery".
 
+.. _celery_beat:
+
+Periodic scrape reconciliation
+------------------------------
+
+Celery Beat schedules ``promgen.tasks.sanitize_config`` every 300 seconds by
+default. The task requests a full scrape configuration reconciliation for
+each registered Prometheus server. Beat schedules tasks; Celery workers execute
+them.
+
+Set ``CELERY_BROKER_URL`` for Beat and the workers, and run one Beat instance
+for the deployment to avoid duplicate scheduling. See :ref:`worker_model` for
+the Prometheus worker setup.
+
+Start Beat in the same environment as Promgen, using a writable schedule file:
+
+.. code-block:: sh
+
+    celery -A promgen beat -l info -s /var/lib/promgen/celerybeat-schedule
+
+Create the schedule file's parent directory beforehand and make it writable by
+the Beat process. Set ``PROMGEN_CONFIG_SANITIZE_INTERVAL`` to change the interval
+in seconds, then restart Beat. For example, ``600`` schedules reconciliation
+every ten minutes. Keep the schedule file on persistent storage if its state
+should survive restarts.
+
+For Docker, set the following environment variables in your shell to the same
+values used by the workers. This example uses a local schedule file inside the
+container:
+
+.. code-block:: sh
+
+    docker run --rm --name promgen-beat \
+      -v ~/.config/promgen:/etc/promgen/ \
+      -e CELERY_BROKER_URL -e DATABASE_URL -e SECRET_KEY \
+      line/promgen celery -A promgen beat -l info -s /tmp/celerybeat-schedule
+
 Retrying Timed Out Tasks
 -------------------------
 
