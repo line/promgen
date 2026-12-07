@@ -1,7 +1,10 @@
 # Copyright (c) 2017 LINE Corporation
 # These sources are released under the terms of the MIT license: see LICENSE
 
+import collections
 import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import wraps
 
 from django.conf import settings
@@ -9,6 +12,7 @@ from django.contrib import messages
 from django.contrib.auth.models import Group
 from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
+from django.db import transaction
 from django.db.models import Q
 from django.db.models.signals import m2m_changed, post_delete, post_save, pre_delete, pre_save
 from django.dispatch import Signal, receiver
@@ -23,15 +27,60 @@ trigger_write_config = Signal()
 trigger_write_rules = Signal()
 trigger_write_urls = Signal()
 post_reload = Signal()
+_config_batch = ContextVar("config_batch", default=None)
+_suppress_host_write_config = ContextVar("suppress_host_write_config", default=False)
 
 
-def multi_receiver(signal, senders, **kwargs):
-    def _decorator(func):
-        for sender in senders:
-            signal.connect(func, sender=sender, **kwargs)
-        return func
+def _queue_write_config(projects_by_shard):
+    if projects_by_shard is None:
+        tasks.sanitize_config()
+        return
 
-    return _decorator
+    if not projects_by_shard:
+        return
+
+    projects_by_queue = collections.defaultdict(set)
+    for server in models.Prometheus.objects.filter(shard_id__in=projects_by_shard):
+        projects_by_queue[str(server)].update(projects_by_shard[server.shard_id])
+    for queue, ids in projects_by_queue.items():
+        logger.info("Queueing write_config on %s", queue)
+        tasks.write_config.apply_async(queue=queue, kwargs={"project_ids": ids, "server": queue})
+
+
+@contextmanager
+def batch_write_config():
+    """Combine committed changes within this context; queue them on exit."""
+    if _config_batch.get() is not None:
+        yield
+        return
+
+    batch = {"projects": collections.defaultdict(set), "full": False}
+    token = _config_batch.set(batch)
+
+    def flush():
+        if batch["full"]:
+            _queue_write_config(None)
+        elif batch["projects"]:
+            _queue_write_config(batch["projects"])
+        batch["full"] = False
+        batch["projects"].clear()
+
+    try:
+        yield
+    finally:
+        _config_batch.reset(token)
+        # Earlier transactions may already have committed within this context.
+        flush()
+        transaction.on_commit(flush)
+
+
+@contextmanager
+def suppress_host_write_config():
+    token = _suppress_host_write_config.set(True)
+    try:
+        yield
+    finally:
+        _suppress_host_write_config.reset(token)
 
 
 def run_once(signal):
@@ -84,15 +133,71 @@ def skip_raw(func):
     return _wrapper
 
 
-@run_once(trigger_write_config)
-def _trigger_write_config(signal, **kwargs):
-    targets = [str(server) for server in models.Prometheus.objects.all()]
-    for target in targets:
-        logger.info("Queueing write_config on %s", target)
-        tasks.write_config.apply_async(queue=target)
-    if "request" in kwargs:
-        messages.info(kwargs["request"], f"Updating config on {targets}")
+@receiver(trigger_write_config)
+def _trigger_write_config(sender, signal, **kwargs):
+    batch = _config_batch.get()
+    if batch is None:
+        return True
+
+    projects = collections.defaultdict(set)
+    if isinstance(sender, models.Project):
+        projects[sender.shard_id].add(sender.pk)
+        old_instance = getattr(sender, "_old_instance", None)
+        if old_instance is not None:
+            projects[old_instance.shard_id].add(sender.pk)
+    elif isinstance(sender, (models.Host, models.Farm, models.Exporter)):
+        project = sender.farm.project if isinstance(sender, models.Host) else sender.project
+        projects[project.shard_id].add(project.pk)
+    elif isinstance(
+        sender, (models.Service, models.Shard, models.CustomLabel, models.CustomLabelInstance)
+    ):
+        if isinstance(sender, models.Service):
+            queryset = models.Project.objects.filter(service_id=sender.pk)
+        elif isinstance(sender, models.Shard):
+            queryset = models.Project.objects.filter(shard_id=sender.pk)
+        else:
+            instances = (
+                models.CustomLabelInstance.objects.filter(custom_label_id=sender.pk)
+                if isinstance(sender, models.CustomLabel)
+                else [sender]
+            )
+            queryset = models.Project.objects.filter(
+                pk__in=_projects_by_custom_label_instances(instances)
+            )
+        for project_id, shard_id in queryset.values_list("pk", "shard_id"):
+            projects[shard_id].add(project_id)
+    else:
+        projects = None
+
+    if projects is not None and not projects:
+        return True
+
+    def update_context_batch():
+        if projects is None:
+            batch["full"] = True
+        else:
+            for shard_id, ids in projects.items():
+                batch["projects"][shard_id].update(ids)
+
+    transaction.on_commit(update_context_batch)
     return True
+
+
+def _projects_by_custom_label_instances(instances):
+    project_type = ContentType.objects.get_for_model(models.Project).pk
+    service_type = ContentType.objects.get_for_model(models.Service).pk
+    project_ids = set()
+    service_ids = set()
+    for instance in instances:
+        if instance.content_type_id == project_type:
+            project_ids.add(instance.object_id)
+        elif instance.content_type_id == service_type:
+            service_ids.add(instance.object_id)
+    if service_ids:
+        project_ids.update(
+            models.Project.objects.filter(service_id__in=service_ids).values_list("pk", flat=True)
+        )
+    return project_ids
 
 
 @run_once(trigger_write_rules)
@@ -217,37 +322,36 @@ def delete_url(sender, instance, **kwargs):
 @receiver(post_save, sender=models.Host)
 @skip_raw
 def save_host(sender, instance, **kwargs):
-    """Only trigger write if parent project also has exporters"""
-    if instance.farm.project.exporter_set.exists():
+    if not _suppress_host_write_config.get():
         trigger_write_config.send(instance)
 
 
 @receiver(pre_delete, sender=models.Host)
 def delete_host(sender, instance, **kwargs):
-    """Only trigger write if parent project also has exporters"""
-    if instance.farm.project.exporter_set.exists():
+    if not _suppress_host_write_config.get():
         trigger_write_config.send(instance)
 
 
 @receiver(pre_delete, sender=models.Farm)
 def delete_farm(sender, instance, **kwargs):
-    """Only trigger write if parent project also has exporters"""
+    trigger_write_config.send(instance)
+
+
+@receiver(post_save, sender=models.Farm)
+@skip_raw
+def save_farm(sender, instance, **kwargs):
     trigger_write_config.send(instance)
 
 
 @receiver(post_save, sender=models.Exporter)
 @skip_raw
 def save_exporter(sender, instance, **kwargs):
-    """Only trigger write if parent project also has hosts"""
-    if hasattr(instance.project, "farm") and instance.project.farm.host_set.exists():
-        trigger_write_config.send(instance)
+    trigger_write_config.send(instance)
 
 
 @receiver(pre_delete, sender=models.Exporter)
 def delete_exporter(sender, instance, **kwargs):
-    """Only trigger write if parent project also has hosts"""
-    if hasattr(instance.project, "farm") and instance.project.farm.host_set.exists():
-        trigger_write_config.send(instance)
+    trigger_write_config.send(instance)
 
 
 @receiver(post_save, sender=models.Project)
@@ -259,40 +363,57 @@ def save_project(instance, **kwargs):
         if instance.url_set.exists():
             trigger_write_urls.send(instance)
 
-    if (
-        hasattr(instance, "farm")
-        and instance.farm.host_set.exists()
-        and instance.exporter_set.exists()
-    ):
-        trigger_write_config.send(instance)
-        return True
+    trigger_write_config.send(instance)
+    return True
 
 
 @receiver(pre_delete, sender=models.Project)
 def delete_project(sender, instance, **kwargs):
-    if (
-        hasattr(instance, "farm")
-        and instance.farm.host_set.exists()
-        and instance.exporter_set.exists()
-    ):
-        trigger_write_config.send(instance)
+    trigger_write_config.send(instance)
 
 
 @receiver(post_save, sender=models.Service)
 @skip_raw
-def save_service(*, sender, instance, **kwargs):
-    # We saving a service, we delegate the configuration reload triggering to
-    # the child projects which have additional information about if we need to
-    # write out our file or not. We call our save_project signal directly
-    # (instead of through post_save.save) because we don't want to trigger other
-    # attached signals
-    # We don't use sender here, but put it in our parameters so we don't pass
-    # two sender entries to save_project
-    for project in instance.project_set.prefetch_related("farm", "farm__host_set", "exporter_set"):
-        if save_project(sender=models.Project, instance=project, **kwargs):
-            # If any of our save_project returns True, then we do not need to
-            # check any others
-            return True
+def save_service(sender, instance, **kwargs):
+    trigger_write_config.send(instance)
+
+
+@receiver(pre_delete, sender=models.Service)
+def delete_service(sender, instance, **kwargs):
+    trigger_write_config.send(instance)
+
+
+@receiver(post_save, sender=models.Shard)
+@skip_raw
+def save_shard(sender, instance, **kwargs):
+    trigger_write_config.send(instance)
+
+
+@receiver(pre_delete, sender=models.Shard)
+def delete_shard(sender, instance, **kwargs):
+    trigger_write_config.send(instance)
+
+
+@receiver(post_save, sender=models.CustomLabel)
+@skip_raw
+def save_custom_label(sender, instance, **kwargs):
+    trigger_write_config.send(instance)
+
+
+@receiver(pre_delete, sender=models.CustomLabel)
+def delete_custom_label(sender, instance, **kwargs):
+    trigger_write_config.send(instance)
+
+
+@receiver(post_save, sender=models.CustomLabelInstance)
+@skip_raw
+def save_custom_label_instance(sender, instance, **kwargs):
+    trigger_write_config.send(instance)
+
+
+@receiver(pre_delete, sender=models.CustomLabelInstance)
+def delete_custom_label_instance(sender, instance, **kwargs):
+    trigger_write_config.send(instance)
 
 
 @receiver(post_save, sender=settings.AUTH_USER_MODEL)

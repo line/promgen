@@ -22,10 +22,10 @@ class RendererTests(tests.PromgenTest):
         self.assertEqual(data, expected)
 
     def test_global_targets(self):
-        expected = tests.Data("examples", "export.targets.json").json()
+        expected = tests.Data("examples", "export.targets.yml").yaml()
         response = self.client.get(reverse("api:all-targets"))
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), expected)
+        self.assertEqual(safe_load(response.content), expected)
 
     def test_global_urls(self):
         expected = tests.Data("examples", "export.urls.json").json()
@@ -38,7 +38,7 @@ class RendererTests(tests.PromgenTest):
         exporter.path = '/metrics?match[]={job="prometheus"}&param1=foo&param2=bar'
         exporter.save()
 
-        expected = tests.Data("examples", "export.targets_with_query_params.json").json()
+        expected = tests.Data("examples", "export.targets_with_query_params.yml").yaml()
         response = self.client.get(reverse("api:all-targets"))
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), expected)
+        self.assertEqual(safe_load(response.content), expected)

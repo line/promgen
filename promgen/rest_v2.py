@@ -44,7 +44,6 @@ from promgen import (
     permissions,
     serializers,
     settings,
-    signals,
     validators,
 )
 from promgen.permissions import (
@@ -955,8 +954,7 @@ class FarmViewSet(
         if farm.source == discovery.FARM_DEFAULT:
             raise ValidationError({"detail": "Only remote farms can be synced."})
         # If any hosts are added or removed, then we want to trigger a config refresh
-        if any(farm.refresh()):
-            signals.trigger_write_config.send(request)
+        farm.refresh()
         return Response(serializers.FarmRetrieveSerializer(farm).data)
 
     @extend_schema(

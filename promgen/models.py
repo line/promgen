@@ -7,6 +7,7 @@ import datetime
 import json
 import logging
 import time
+from urllib.parse import parse_qs, urlparse
 
 import django.contrib.sites.models
 import knox.models
@@ -412,21 +413,30 @@ class Farm(models.Model):
 
     def refresh(self):
         target = set()
-        current = {host.name for host in self.host_set.all()}
         for entry in plugins.discovery():
             if self.source == entry.name:
                 target.update(entry.load()().fetch(self.name))
 
-        remove = current - target
-        add = target - current
+        from promgen.signals import suppress_host_write_config, trigger_write_config
 
-        if add:
-            Audit.log(f"Adding {add} to {self}", self)
-            Host.objects.bulk_create([Host(name=name, farm_id=self.id) for name in add])
+        with transaction.atomic():
+            farm = type(self).objects.get(pk=self.pk)
+            if (farm.name, farm.source) != (self.name, self.source):
+                raise ValueError("Farm changed during refresh; retry the operation")
+            current = set(Host.objects.filter(farm_id=farm.pk).values_list("name", flat=True))
+            remove = current - target
+            add = target - current
+            if add:
+                Audit.log(f"Adding {add} to {farm}", farm)
+                Host.objects.bulk_create([Host(name=name, farm_id=farm.id) for name in add])
 
-        if remove:
-            Audit.log(f"Removing {add} from {self}", self)
-            Host.objects.filter(farm=self, name__in=remove).delete()
+            if remove:
+                Audit.log(f"Removing {remove} from {farm}", farm)
+                with suppress_host_write_config():
+                    Host.objects.filter(farm=farm, name__in=remove).delete()
+
+            if add or remove:
+                trigger_write_config.send(farm)
 
         return add, remove
 
@@ -565,6 +575,52 @@ class Exporter(BaseExporter):
                     )
 
         return dict(query())
+
+    @property
+    def targets(self):
+        return [f"{host.name}:{self.port}" for host in self.project.farm.host_set.all()]
+
+    @property
+    def labels(self):
+        labels = {
+            "__shard": self.project.shard.name,
+            "service": self.project.service.name,
+            "project": self.project.name,
+            "farm": self.project.farm.name,
+            "__farm_source": self.project.farm.source,
+            "job": self.job,
+            "__scheme__": self.scheme,
+        }
+
+        for custom_label_instance in self.project.service.custom_labels.all():
+            if custom_label_instance.custom_label.is_added_to_metric:
+                labels[custom_label_instance.custom_label.label_name] = custom_label_instance.value
+
+        for custom_label_instance in self.project.custom_labels.all():
+            if custom_label_instance.custom_label.is_added_to_metric:
+                labels[custom_label_instance.custom_label.label_name] = custom_label_instance.value
+
+        if self.path:
+            parsed = urlparse(self.path)
+            labels["__metrics_path__"] = parsed.path
+            query_params = parse_qs(parsed.query)
+            for key, value in query_params.items():
+                labels[f"__param_{key}"] = value[0]
+
+        return labels
+
+    def to_job(self):
+        job = {
+            "job_name": f"{self.project.name}-{self.pk}",
+            "scheme": self.scheme,
+            "static_configs": [
+                {
+                    "targets": self.targets,
+                    "labels": self.labels,
+                },
+            ],
+        }
+        return job
 
 
 class Probe(models.Model):

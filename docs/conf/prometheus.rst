@@ -17,6 +17,72 @@ A Promgen worker is run on each Prometheus server which subscribes to a named qu
 out an updated configuration file, and update Prometheus. Configure each worker to consume the registered
 server's ``host:port`` queue.
 
+Set ``prometheus:config_dir`` in Promgen's configuration to the scrape
+configuration directory, for example:
+
+.. code-block:: yaml
+
+    prometheus:
+      config_dir: /etc/prometheus/scrape_configs.d
+
+The worker writes files directly to this directory, which must already exist
+and be writable. Configure a separate directory for each server's worker. Each file is named
+``project-<project-id>.yml`` and contains that project's ``scrape_configs``
+for the server's datasource. Configure each Prometheus server to load its own
+directory, for example:
+
+.. code-block:: yaml
+
+    scrape_config_files:
+      - /etc/prometheus/scrape_configs.d/project-*.yml
+
+Each enabled exporter with hosts produces a scrape job containing
+``static_configs``. Projects with no eligible jobs have no file; reconciliation
+removes an existing project file when it is no longer needed. The generated
+files are scrape configurations, not ``file_sd_configs`` target lists.
+Remove old target-list or aggregate scrape entries that load the same targets
+to avoid duplicate scraping. Blackbox URL discovery remains separate and uses
+``file_sd_configs``.
+
+Each file begins with ``#`` followed by a SHA-256 hash of its rendered YAML.
+The worker compares this header before replacing a file and only reads the
+header for that comparison. Changes to the body that leave the header intact
+are therefore not detected. Replacements are atomic per file.
+
+Request middleware batches affected project IDs by datasource and queues them
+after their transactions commit. Nested batches share the same collection; a
+full reconciliation request takes precedence over individual project IDs.
+Code making changes outside a request must use ``batch_write_config()`` to
+collect configuration notifications. Ordinary updates target the registered
+servers for the affected datasources; a project moved between datasources is
+queued for both its old and new datasource.
+
+Some bulk operations do not emit model signals. In particular, ``Farm.refresh``
+uses ``bulk_create`` for added hosts, so an addition alone does not enqueue a
+scrape update. A later affected change or a manual full reconciliation is
+needed to publish it.
+
+``sanitize_config`` requests a full reconciliation for every registered
+server. It is not scheduled automatically by the current configuration. To
+request one manually from a Promgen environment:
+
+.. code-block:: bash
+
+    promgen shell -c 'from promgen.tasks import sanitize_config; sanitize_config()'
+
+The corresponding server workers must be running. A server removed from the
+database is no longer discoverable by sanitization, and a reconciliation task
+requires its server to remain registered. When a datasource and its server
+records are deleted together, files on those former servers require separate
+cleanup.
+
+Targeted dispatch currently passes project IDs as a Python ``set``. With
+Celery's default JSON serializer this cannot be serialized, so those tasks
+fail to enqueue. Full sanitization does not send a project ID set.
+
+The current ``reload_prometheus`` task is a no-op. Reload Prometheus separately
+after updating scrape files when using a configuration that requires a reload.
+
 .. code-block:: bash
 
     # Assuming we have a Prometheus shard named promshard and two servers we
@@ -53,17 +119,24 @@ to be able to access Promgen over HTTP.
 
     #!/bin/sh
     set -e
-    # Download all the targets from Promgen to a temporary file
+    # Download the scrape configuration from Promgen to a temporary file
     # Permission required: "promgen.read_config"
-    curl -H "Authorization: Token $PROMGEN_TOKEN" http://promgen/api/v1/targets --output /etc/prometheus/targets.tmp
-    # Optionally you could download from a specific service or project if you have at least VIEWER permissions on that service or project.
-    # curl -H "Authorization: Token $PROMGEN_TOKEN" http://promgen/service/123/targets -o /etc/prometheus/targets.tmp
-    # curl -H "Authorization: Token $PROMGEN_TOKEN" http://promgen/project/456/targets -o /etc/prometheus/targets.tmp
-    # Move our file to make it more atomic
-    mv /etc/prometheus/targets.tmp /etc/prometheus/targets.json
+    curl --fail --silent --show-error -H "Authorization: Token $PROMGEN_TOKEN" \
+      http://promgen/api/v1/targets --output /etc/prometheus/targets.tmp
+    test -s /etc/prometheus/targets.tmp
+    mv /etc/prometheus/targets.tmp /etc/prometheus/promgen-scrape.yml
     # Tell Prometheus to reload
     curl -XPOST http://localhost:9090/-/reload
 
+For this pull example, configure ``scrape_config_files`` to load
+``/etc/prometheus/promgen-scrape.yml`` rather than the per-project wildcard.
+The API returns an empty body when no jobs are generated; in that case this
+example leaves the existing file in place. Service- and project-scoped target endpoints are available at
+``/api/service/<name>/targets/`` and ``/api/project/<name>/targets/``, subject
+to the user's access permissions.
+
+The ``import-jobs`` command and the ``POST /api/v1/targets`` endpoint still
+accept legacy JSON target lists, not the generated YAML scrape configuration.
 
 If it's possible to install Promgen, then there is a Promgen helper command that
 handles the same basic steps as the above command. This will however require
@@ -72,27 +145,34 @@ web instance.
 
 .. code-block:: bash
 
-    # Internally Promgen uses an atomic write function so you can give
-    # it the path where you want to save it and have it --reload automatically
-    promgen targets /etc/prometheus/targets.json --reload
+    # Write one aggregate scrape configuration using an atomic replacement
+    promgen export-targets /etc/prometheus/promgen-scrape.yml
+
+When no jobs are available, file output contains ``scrape_configs: []``.
+The ``--reload`` option calls ``reload_prometheus``, which is currently a no-op.
 
 
-Filtering Targets (Both)
-------------------------
+Filtering Targets
+-----------------
 
-In both models, you will want to ensure that the Prometheus server only scrapes
-the correct subset of targets. Ensure that the correct rewrite_labels is configured
+Worker-generated files are already filtered to the server's datasource.
+Aggregate pull output can contain several datasources. Its static targets carry
+the ``__shard`` label; to filter them, add a relabel rule to each generated
+scrape job, for example in a post-processing step:
 
 .. code-block:: yaml
 
-    - job_name: 'promgen'
-      file_sd_configs:
-        - files:
-          - "/etc/prometheus/promgen.json"
+    scrape_configs:
+    - job_name: 'example-project-1'
+      static_configs:
+      - targets: ['host.example.com:9100']
+        labels:
+          __shard: promshard
       relabel_configs:
       - source_labels: [__shard]
-        # Our regex value here should match the shard name (exported as __shard)
-        # that shows up in Promgen. In the case we want our Prometheus server to
-        # scrape all targets, then we can omit the relable config.
         regex: promshard
         action: keep
+
+Promgen does not add this filter automatically. A worker overwrites its output
+file on the next deployment, so apply any post-processing outside that managed
+file before loading it in Prometheus.
