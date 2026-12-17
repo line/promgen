@@ -369,7 +369,7 @@ class Project(CustomLabelSaveMixin, models.Model):
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
 
     service = models.ForeignKey("promgen.Service", on_delete=models.CASCADE)
-    shard = models.ForeignKey("promgen.Shard", on_delete=models.CASCADE)
+    shard = models.ForeignKey("promgen.Shard", on_delete=models.PROTECT)
 
     notifiers = GenericRelation(Sender)
     rule_set = GenericRelation("Rule")
