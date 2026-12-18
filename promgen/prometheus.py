@@ -6,11 +6,11 @@ import json
 import logging
 import subprocess
 import tempfile
-from urllib.parse import parse_qs, urlparse
 
 import yaml
 from dateutil import parser
 from django.core.exceptions import ValidationError
+from django.db.models import Prefetch
 from django.utils import timezone
 
 from promgen import models, renderers, serializers, util
@@ -102,64 +102,72 @@ def render_urls(projects=None):
     return json.dumps(data, indent=2, sort_keys=True)
 
 
-def render_config(service=None, project=None, services=None, projects=None, farms=None):
-    data = []
-    for exporter in models.Exporter.objects.prefetch_related(
-        "project__farm__host_set",
-        "project__farm",
-        "project__service__custom_labels__custom_label",
-        "project__service__custom_labels",
-        "project__service",
-        "project__custom_labels__custom_label",
-        "project__custom_labels",
-        "project__shard",
-        "project",
-    ):
-        if not hasattr(exporter.project, "farm"):
-            continue
-        if service and exporter.project.service.name != service.name:
-            continue
-        if project and exporter.project.name != project.name:
-            continue
-        if services is not None and exporter.project.service not in services:
-            continue
-        if projects is not None and exporter.project not in projects:
-            continue
-        if not exporter.enabled:
-            continue
+def render_jobs(service=None, project=None, services=None, projects=None, shards=None):
+    exporters = models.Exporter.objects.filter(enabled=True)
+    if projects is not None:
+        exporters = exporters.filter(project__in=projects)
+    if project is not None:
+        exporters = exporters.filter(project=project)
+    if service is not None:
+        exporters = exporters.filter(project__service=service)
+    if services is not None:
+        exporters = exporters.filter(project__service__in=services)
+    if shards is not None:
+        exporters = exporters.filter(project__shard__in=shards)
+    labels = models.CustomLabelInstance.objects.select_related("custom_label").order_by(
+        "custom_label__label_name", "pk"
+    )
+    exporters = exporters.select_related(
+        "project", "project__service", "project__shard", "project__farm"
+    ).prefetch_related(
+        Prefetch("project__farm__host_set", queryset=models.Host.objects.order_by("name", "pk")),
+        Prefetch("project__service__custom_labels", queryset=labels),
+        Prefetch("project__custom_labels", queryset=labels),
+    )
+    for exporter in exporters:
+        if hasattr(exporter.project, "farm") and exporter.project.farm.host_set.exists():
+            yield exporter, exporter.to_job()
 
-        labels = {
-            "__shard": exporter.project.shard.name,
-            "service": exporter.project.service.name,
-            "project": exporter.project.name,
-            "farm": exporter.project.farm.name,
-            "__farm_source": exporter.project.farm.source,
-            "job": exporter.job,
-            "__scheme__": exporter.scheme,
-        }
 
-        for custom_label_instance in exporter.project.service.custom_labels.all():
-            if custom_label_instance.custom_label.is_added_to_metric:
-                labels[custom_label_instance.custom_label.label_name] = custom_label_instance.value
+def render_config_by_projects_and_shard(projects=None, shard=None):
+    """
+    Render scrape_configs for each project so that we can write per-project configuration files.
+    """
+    jobs = render_jobs(projects=projects, shards=[shard])
 
-        for custom_label_instance in exporter.project.custom_labels.all():
-            if custom_label_instance.custom_label.is_added_to_metric:
-                labels[custom_label_instance.custom_label.label_name] = custom_label_instance.value
+    jobs_by_project = collections.defaultdict(list)
+    for exporter, job in jobs:
+        jobs_by_project[exporter.project_id].append(job)
+    return {
+        project_id: yaml.dump(
+            {"scrape_configs": jobs_by_project[project_id]},
+            sort_keys=False,
+            default_flow_style=False,
+            indent=2,
+        )
+        for project_id in jobs_by_project
+    }
 
-        if exporter.path:
-            parsed = urlparse(exporter.path)
-            labels["__metrics_path__"] = parsed.path
-            query_params = parse_qs(parsed.query)
-            for key, value in query_params.items():
-                labels[f"__param_{key}"] = value[0]
 
-        hosts = []
-        if farms is None or exporter.project.farm in farms:
-            for host in exporter.project.farm.host_set.all():
-                hosts.append(f"{host.name}:{exporter.port}")
+def render_config(service=None, project=None, services=None, projects=None, shards=None):
+    """
+    Render only one scrape_configs block that contains all jobs.
+    """
+    jobs = list(
+        render_jobs(
+            service=service, project=project, services=services, projects=projects, shards=shards
+        )
+    )
+    if jobs:
+        scrape_configs = [job for _exporter, job in jobs]
+        return yaml.dump(
+            {"scrape_configs": scrape_configs},
+            sort_keys=False,
+            default_flow_style=False,
+            indent=2,
+        )
 
-        data.append({"labels": labels, "targets": hosts})
-    return json.dumps(data, indent=2, sort_keys=True)
+    return None
 
 
 def import_rules_v2(config, content_object=None):
