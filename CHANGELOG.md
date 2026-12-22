@@ -1,5 +1,27 @@
 # Changelog
 
+# v0.76.0 - 2026-12-22
+
+[INTERNAL] Bump actions/upload-pages-artifact from 5.0.0 to 5.0.1 #835
+[IMPROVEMENT] Protect projects when deleting Shard #834
+[CLEANUP] Remove unnecessary stuff from celery.py #832
+[IMPROVEMENT] Use unique queue name when routing Celery tasks #831
+[BUGFIX] Rules and URLs not deployed when moving project across hards #830
+[IMPROVEMENT] Allow setting the password for the default admin user #828
+[IMPROVEMENT] Require authorization for legacy APIs #825
+[IMPROVEMENT] Require authentication for Proxy APIs #824
+[IMPROVEMENT] Prevent users from deleting ambiguous Silences #827
+[IMPROVEMENT] Not allow making useless silence #826
+[IMPROVEMENT] Validate source rule before overriding #823
+[IMPROVEMENT] Always redirect to Group Detail page after registering new Group #822
+[BUGFIX] User can delete filter on notifier that does not belong to them #821
+[BUGFIX] Users with View permissions can refresh farms #820
+[BUGFIX] Users can access any alert detail page #819
+[INTERNAL] Bump docker/login-action from 4.7.0 to 4.8.0 #818
+[IMPROVEMENT] Display valid time range for Token Expiration DatePicker #817
+[REFACTOR] Replace permission lists by constants #816
+[IMPROVEMENT] Always use the light theme for Rapidoc #815
+
 # v0.75.0 - 2026-10-27
 
 [INTERNAL] Bump docker/login-action from 4.6.0 to 4.7.0 #813
