@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 import yaml
+from constance import config as configs
 from dateutil import parser
 from django.core.exceptions import ValidationError
 from django.db.models import Prefetch
@@ -43,6 +44,36 @@ def check_rules(rules):
             subprocess.check_output(cmd, stderr=subprocess.STDOUT, encoding="utf8")
         except subprocess.CalledProcessError as e:
             raise ValidationError(message=e.output + rendered.decode("utf8"))
+
+
+def check_config(config):
+    """
+    Use promtool to check to see if a rule is valid or not
+
+    The command name changed slightly from 1.x -> 2.x but this uses promtool
+    to verify if the rules are correct or not. This can be bypassed by setting
+    a dummy command such as /usr/bin/true that always returns true
+    """
+
+    with tempfile.NamedTemporaryFile(mode="w+b") as fp:
+        logger.debug("Rendering to %s", fp.name)
+        # Normally we wouldn't bother saving a copy to a variable here and would
+        # leave it in the fp.write() call, but saving a copy in the variable
+        # means we can see the rendered output in a Sentry stacktrace
+        job = {"job_name": "temp"}
+        for k, v in config.items():
+            job[k] = v
+        rendered = {"scrape_configs": [job]}
+        fp.write(yaml.dump(rendered).encode("utf8"))
+        fp.flush()
+
+        # This command changed to be without a space in 2.x
+        cmd = [util.setting("prometheus:promtool"), "check", "config", fp.name]
+
+        try:
+            subprocess.check_output(cmd, stderr=subprocess.STDOUT, encoding="utf8")
+        except subprocess.CalledProcessError as e:
+            raise ValidationError(message=e.output)
 
 
 def render_rules(rules=None):
@@ -124,9 +155,15 @@ def render_jobs(service=None, project=None, services=None, projects=None, shards
         Prefetch("project__service__custom_labels", queryset=labels),
         Prefetch("project__custom_labels", queryset=labels),
     )
+
+    global_relabel_configs = yaml.safe_load(configs.global_relabel_configs)
+    global_metric_relabel_configs = yaml.safe_load(configs.global_metric_relabel_configs)
     for exporter in exporters:
         if hasattr(exporter.project, "farm") and exporter.project.farm.host_set.exists():
-            yield exporter, exporter.to_job()
+            yield (
+                exporter,
+                exporter.to_job(global_relabel_configs, global_metric_relabel_configs),
+            )
 
 
 def render_config_by_projects_and_shard(projects=None, shard=None):
