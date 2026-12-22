@@ -60,6 +60,7 @@ ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["127.0.0.1", "localhost"])
 INSTALLED_APPS = apps_from_setuptools + [
     "promgen",
     # Third Party
+    "constance",
     "django_filters",
     "rest_framework",
     "knox",
@@ -250,6 +251,27 @@ API_TOKEN_TTL_DAYS = env.int("API_TOKEN_TTL_DAYS", default=None)
 API_TOKEN_MAX_QUOTA = env.int("API_TOKEN_MAX_QUOTA", default=None)
 
 KNOX_TOKEN_MODEL = "promgen.AuthToken"
+
+# Constance settings
+CONSTANCE_BACKEND = "constance.backends.database.DatabaseBackend"
+CONSTANCE_ADDITIONAL_FIELDS = {
+    "relabel_configs_field": ["promgen.forms.RelabelConfigField", {"required": False}],
+}
+CONSTANCE_CONFIG = {
+    "global_relabel_configs": (
+        "",
+        "Adds relabel configurations to all Prometheus jobs.",
+        "relabel_configs_field",
+    ),
+    "global_metric_relabel_configs": (
+        "",
+        "Adds metric relabel configurations to all Prometheus jobs.",
+        "relabel_configs_field",
+    ),
+}
+CONSTANCE_CONFIG_FIELDSETS = {
+    "Global Relabel Configs": ("global_relabel_configs", "global_metric_relabel_configs"),
+}
 
 # Load overrides from PROMGEN to replace Django settings
 for k, v in PROMGEN.pop("django", {}).items():

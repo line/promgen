@@ -609,7 +609,7 @@ class Exporter(BaseExporter):
 
         return labels
 
-    def to_job(self):
+    def to_job(self, global_relabel_configs, global_metric_relabel_configs):
         job = {
             "job_name": f"{self.project.name}-{self.pk}",
             "scheme": self.scheme,
@@ -620,6 +620,13 @@ class Exporter(BaseExporter):
                 },
             ],
         }
+
+        if global_relabel_configs:
+            job["relabel_configs"] = global_relabel_configs.get("relabel_configs")
+        if global_metric_relabel_configs:
+            job["metric_relabel_configs"] = global_metric_relabel_configs.get(
+                "metric_relabel_configs"
+            )
         return job
 
 
