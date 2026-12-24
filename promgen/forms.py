@@ -6,6 +6,7 @@ import uuid
 from functools import partial
 from zoneinfo import ZoneInfo
 
+import yaml
 from dateutil import parser
 from django import forms
 from django.contrib.auth.models import User
@@ -518,3 +519,16 @@ class PromgenAuthTokenCreateForm(AuthTokenCreateForm):
     class Meta:
         model = models.AuthToken
         fields = ("name", "user", "expiry")
+
+
+class RelabelConfigField(forms.fields.CharField):
+    widget = forms.Textarea
+
+    def validate(self, value) -> None:
+        super().validate(value)
+        if value:
+            try:
+                config = yaml.safe_load(value)
+                prometheus.check_config(config)
+            except Exception as e:
+                raise ValidationError(str(e))
