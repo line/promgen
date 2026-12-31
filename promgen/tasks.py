@@ -107,7 +107,10 @@ def process_alert(self, alert_pk, queued=None):
     except SoftTimeLimitExceeded as e:
         # Same backoff as BaseTaskWithRetry's autoretry, but carrying over what was already queued
         countdown = get_exponential_backoff_interval(
-            self.retry_backoff, self.request.retries, 600, self.retry_jitter
+            self.retry_backoff,
+            self.request.retries,
+            getattr(self, "retry_backoff_max", 600),
+            self.retry_jitter,
         )
         raise self.retry(
             args=(alert_pk, queued), exc=e, countdown=countdown, **getattr(self, "retry_kwargs", {})
