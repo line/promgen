@@ -1,10 +1,11 @@
 # Copyright (c) 2024 LINE Corporation
 # These sources are released under the terms of the MIT license: see LICENSE
 
+from constance.test import override_config
 from django.urls import reverse
 from yaml import safe_load
 
-from promgen import models, tests
+from promgen import models, prometheus, tests
 
 
 class RendererTests(tests.PromgenTest):
@@ -26,6 +27,26 @@ class RendererTests(tests.PromgenTest):
         response = self.client.get(reverse("api:all-targets"))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(safe_load(response.content), expected)
+
+    @override_config(global_fallback_scrape_protocol="OpenMetricsText1.0.0")
+    def test_global_fallback_scrape_protocol(self):
+        response = self.client.get(reverse("api:all-targets"))
+        self.assertEqual(response.status_code, 200)
+        jobs = safe_load(response.content)["scrape_configs"]
+        self.assertTrue(jobs)
+        self.assertTrue(
+            all(job["fallback_scrape_protocol"] == "OpenMetricsText1.0.0" for job in jobs)
+        )
+
+        project = models.Exporter.objects.get(pk=1).project
+        output = prometheus.render_config_by_projects_and_shard(
+            projects=[project], shard=project.shard
+        )
+        jobs = safe_load(output[project.pk])["scrape_configs"]
+        self.assertTrue(jobs)
+        self.assertTrue(
+            all(job["fallback_scrape_protocol"] == "OpenMetricsText1.0.0" for job in jobs)
+        )
 
     def test_global_urls(self):
         expected = tests.Data("examples", "export.urls.json").json()

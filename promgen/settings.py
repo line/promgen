@@ -258,6 +258,11 @@ CONSTANCE_ADDITIONAL_FIELDS = {
     "relabel_configs_field": ["promgen.forms.RelabelConfigField", {"required": False}],
 }
 CONSTANCE_CONFIG = {
+    "global_fallback_scrape_protocol": (
+        "PrometheusText0.0.4",
+        "Fallback scrape protocol for all Prometheus jobs.",
+        str,
+    ),
     "global_relabel_configs": (
         "",
         "Adds relabel configurations to all Prometheus jobs.",
@@ -270,6 +275,7 @@ CONSTANCE_CONFIG = {
     ),
 }
 CONSTANCE_CONFIG_FIELDSETS = {
+    "Global Scrape Config": ("global_fallback_scrape_protocol",),
     "Global Relabel Configs": ("global_relabel_configs", "global_metric_relabel_configs"),
 }
 

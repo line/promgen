@@ -158,12 +158,12 @@ def render_jobs(service=None, project=None, services=None, projects=None, shards
 
     global_relabel_configs = yaml.safe_load(configs.global_relabel_configs)
     global_metric_relabel_configs = yaml.safe_load(configs.global_metric_relabel_configs)
+    fallback_scrape_protocol = configs.global_fallback_scrape_protocol
     for exporter in exporters:
         if hasattr(exporter.project, "farm") and exporter.project.farm.host_set.exists():
-            yield (
-                exporter,
-                exporter.to_job(global_relabel_configs, global_metric_relabel_configs),
-            )
+            job = exporter.to_job(global_relabel_configs, global_metric_relabel_configs)
+            job["fallback_scrape_protocol"] = fallback_scrape_protocol
+            yield exporter, job
 
 
 def render_config_by_projects_and_shard(projects=None, shard=None):

@@ -44,6 +44,15 @@ Remove old target-list or aggregate scrape entries that load the same targets
 to avoid duplicate scraping. Blackbox URL discovery remains separate and uses
 ``file_sd_configs``.
 
+Every generated scrape job also has a ``fallback_scrape_protocol``. Set
+``global_fallback_scrape_protocol`` in the Promgen admin configuration to a
+protocol supported by your Prometheus version. It defaults to
+``PrometheusText0.0.4`` and is used when a scrape response has a missing,
+invalid, or unrecognized Content-Type. Prometheus must support the
+``fallback_scrape_protocol`` scrape option. After changing this setting,
+request a full reconciliation to update worker-generated files and reload
+Prometheus; aggregate pull output reflects the setting on the next export.
+
 Each file begins with ``#`` followed by a SHA-256 hash of its rendered YAML.
 The worker compares this header before replacing a file and only reads the
 header for that comparison. Changes to the body that leave the header intact
