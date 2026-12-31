@@ -27,6 +27,11 @@ docker-compose-bootstrap)
   promgen loaddata exporters
   exit 0
   ;;
+sanitize)
+  # Shortcut to start a sanitize worker for Promgen
+  shift
+  set -- celery "-A" promgen beat "-s" /tmp/celerybeat-schedule "$@"
+  ;;
 worker)
   # Shortcut to start a celery worker for Promgen
   set -- celery "-A" promgen "$@"

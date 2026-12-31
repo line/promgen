@@ -61,7 +61,10 @@ You can then use your favorite configuration management system to deploy to each
 
 ### 2. Configure Prometheus
 
-Configure Prometheus to load the target file from Prometheus and configure AlertManager to send notifications back to Promgen.
+Configure Prometheus to load the server's per-project scrape files with
+`scrape_config_files`, and configure AlertManager to send notifications back to Promgen.
+See [Prometheus Server](docs/conf/prometheus.rst) for the output paths and current
+reload behavior.
 
 See the example settings files for proper configuration of Prometheus and AlertManager.
 

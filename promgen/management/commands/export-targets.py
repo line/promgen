@@ -2,7 +2,9 @@
 # These sources are released under the terms of the MIT license: see LICENSE
 
 import logging
+import os
 
+from atomicwrites import atomic_write
 from django.core.management.base import BaseCommand
 
 from promgen import prometheus, tasks
@@ -31,6 +33,11 @@ class Command(BaseCommand):
 
     def handle(self, **kwargs):
         if kwargs["out"]:
-            tasks.write_config(kwargs["out"], kwargs["reload"], kwargs["mode"])
+            data = prometheus.render_config() or "scrape_configs: []\n"
+            with atomic_write(kwargs["out"], overwrite=True) as fp:
+                os.chmod(fp.name, kwargs["mode"])
+                fp.write(data)
+            if kwargs["reload"]:
+                tasks.reload_prometheus()
         else:
             self.stdout.write(prometheus.render_config())

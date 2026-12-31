@@ -20,7 +20,7 @@ def prometheus_reload(modeladmin, request, queryset):
 @admin.action(description="Deploy Prometheus Targets")
 def prometheus_targets(modeladmin, request, queryset):
     for server in queryset:
-        tasks.write_config.apply_async(queue=str(server))
+        tasks.write_config.apply_async(queue=str(server), kwargs={"server": str(server)})
         messages.info(request, "Deploying targets to " + str(server))
 
 

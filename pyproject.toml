@@ -24,6 +24,7 @@ dependencies = [
     "atomicwrites",
     "celery",
     "django-environ",
+    "django-constance",
     "django-filter",
     "django-guardian",
     "django-rest-knox",

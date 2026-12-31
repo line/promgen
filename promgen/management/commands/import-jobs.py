@@ -8,6 +8,7 @@ from django.core.management.base import BaseCommand
 from promgen import prometheus, util
 from promgen.middleware import get_current_user
 from promgen.signals import (
+    batch_write_config,
     trigger_write_config,
     trigger_write_rules,
     trigger_write_urls,
@@ -25,7 +26,11 @@ class Command(BaseCommand):
         else:
             config = json.load(open(target_file), encoding="utf8")
 
-        imported, skipped = prometheus.import_config(config, get_current_user(), replace_shard)
+        with batch_write_config():
+            imported, skipped = prometheus.import_config(config, get_current_user(), replace_shard)
+            for _, instances in imported.items():
+                for instance in instances:
+                    trigger_write_config.send(instance)
 
         if imported:
             counters = {key: len(imported[key]) for key in imported}
@@ -35,6 +40,5 @@ class Command(BaseCommand):
             counters = {key: len(skipped[key]) for key in skipped}
             self.stdout.write(f"Skipped {counters}")
 
-        trigger_write_config.send(self, force=True)
         trigger_write_rules.send(self, force=True)
         trigger_write_urls.send(self, force=True)

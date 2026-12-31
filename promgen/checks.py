@@ -9,7 +9,7 @@ from promgen import util
 
 @checks.register("settings")
 def directories(**kwargs):
-    for key in ["prometheus:rules", "prometheus:blackbox", "prometheus:targets"]:
+    for key in ["prometheus:rules", "prometheus:blackbox", "prometheus:config_dir"]:
         try:
             path = pathlib.Path(util.setting(key)).parent
         except TypeError:

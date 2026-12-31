@@ -532,7 +532,6 @@ class ExporterToggle(PromgenGuardianPermissionMixin, View):
         exporter = get_object_or_404(models.Exporter, id=pk)
         exporter.enabled = not exporter.enabled
         exporter.save()
-        signals.trigger_write_config.send(request)
         return JsonResponse({"redirect": exporter.project.get_absolute_url() + "#exporters"})
 
     def get_check_permission_object(self):
@@ -708,7 +707,6 @@ class UnlinkFarm(PromgenGuardianPermissionMixin, View):
         project = get_object_or_404(models.Project, id=pk)
         oldfarm, project.farm = project.farm, None
         project.save()
-        signals.trigger_write_config.send(request)
 
         oldfarm.delete()
 
@@ -809,8 +807,7 @@ class FarmRefresh(PromgenGuardianPermissionMixin, RedirectView):
         farm = get_object_or_404(models.Farm, id=pk)
         # If any hosts are added or removed, then we want to
         # trigger a config refresh
-        if any(farm.refresh()):
-            signals.trigger_write_config.send(request)
+        farm.refresh()
         messages.info(request, "Refreshed hosts")
         if "next" in request.POST:
             return HttpResponseRedirect(request.POST["next"])

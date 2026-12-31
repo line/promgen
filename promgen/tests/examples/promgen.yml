@@ -8,8 +8,8 @@ prometheus:
   rules: /etc/prometheus/promgen.rule.yml
   # Output blackbox configuration to this path
   blackbox: /etc/prometheus/blackbox.json
-  # Output target configuration to this path
-  targets: /etc/prometheus/promgen.json
+  # Directory for scrape configuration files
+  config_dir: /etc/prometheus/scrape_configs.d
 
 alertmanager:
   url: http://alertmanager:9093
