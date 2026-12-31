@@ -9,6 +9,7 @@ from datetime import datetime
 from atomicwrites import atomic_write
 from billiard.exceptions import SoftTimeLimitExceeded
 from celery import Task, shared_task
+from celery.utils.time import get_exponential_backoff_interval
 from requests.exceptions import RequestException
 
 from promgen import metrics, models, notification, prometheus, settings, util
@@ -48,8 +49,8 @@ def index_alert(alert_pk):
         models.AlertLabel.objects.create(alert=alert, name=name, value=value)
 
 
-@shared_task(base=BaseTaskWithRetry)
-def process_alert(alert_pk):
+@shared_task(bind=True, base=BaseTaskWithRetry)
+def process_alert(self, alert_pk, queued=None):
     """
     Process alert for routing and notifications
 
@@ -57,6 +58,9 @@ def process_alert(alert_pk):
 
     Next we loop through all senders configured and de-duplicate sender:target pairs before
     queueing the notification to actually be sent
+
+    If the soft time limit is hit while queueing, the retry is given the sender:target pairs that
+    were already queued (and whether the labels were indexed) so that they are not queued twice
     """
     alert = models.Alert.objects.get(pk=alert_pk)
     routable, data = alert.expand()
@@ -72,28 +76,42 @@ def process_alert(alert_pk):
                 alert.delete()
                 return
 
-    # After processing our blacklist, it should be safe to queue our
-    # alert to also index the labels
-    index_alert.delay(alert.pk)
+    try:
+        # After processing our blacklist, it should be safe to queue our
+        # alert to also index the labels
+        if queued is None:
+            index_alert.delay(alert.pk)
+            queued = []
 
-    # Now that we have our routable items, we want to check which senders are
-    # configured and expand those as needed
-    senders = collections.defaultdict(set)
-    for label, obj in routable.items():
-        logger.debug("Processing %s %s", label, obj)
-        for sender in models.Sender.objects.filter(obj=obj, enabled=True):
-            if sender.filtered(data):
-                logger.debug("Filtered out sender %s", sender)
-                continue
-            if hasattr(sender.driver, "splay"):
-                for splay in sender.driver.splay(sender.value, enabled=True):
-                    senders[splay.sender].add(splay.value)
-            else:
-                senders[sender.sender].add(sender.value)
+        # Now that we have our routable items, we want to check which senders are
+        # configured and expand those as needed
+        senders = collections.defaultdict(set)
+        for label, obj in routable.items():
+            logger.debug("Processing %s %s", label, obj)
+            for sender in models.Sender.objects.filter(obj=obj, enabled=True):
+                if sender.filtered(data):
+                    logger.debug("Filtered out sender %s", sender)
+                    continue
+                if hasattr(sender.driver, "splay"):
+                    for splay in sender.driver.splay(sender.value, enabled=True):
+                        senders[splay.sender].add(splay.value)
+                else:
+                    senders[sender.sender].add(sender.value)
 
-    for driver in senders:
-        for target in senders[driver]:
-            send_notification.delay(driver, target, data, alert_pk=alert.pk)
+        for driver in senders:
+            for target in senders[driver]:
+                if [driver, target] in queued:
+                    continue
+                send_notification.delay(driver, target, data, alert_pk=alert.pk)
+                queued.append([driver, target])
+    except SoftTimeLimitExceeded as e:
+        # Same backoff as BaseTaskWithRetry's autoretry, but carrying over what was already queued
+        countdown = get_exponential_backoff_interval(
+            self.retry_backoff, self.request.retries, 600, self.retry_jitter
+        )
+        raise self.retry(
+            args=(alert_pk, queued), exc=e, countdown=countdown, **getattr(self, "retry_kwargs", {})
+        )
 
 
 @shared_task(base=BaseTaskWithRetry)
